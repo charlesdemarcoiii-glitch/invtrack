@@ -1,4 +1,4 @@
-<!DOCTYPE html><!-- InvTrack v202609231859 -->
+<!DOCTYPE html><!-- InvTrack v202612012020 -->
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
@@ -384,6 +384,59 @@ async function submitManualTransfer(order, barcodes, targetUser){
     console.error("Manual transfer failed:",e);
     showToast("Failed: "+e.message,"err");
   });
+}
+
+// ── NAS-1 SPECIAL PROTOCOL ────────────────────────────────────────────────────
+const NAS1_INSTRUMENTS=["Direct Access Diamond Tip Trocar","Direct Access Beveled Tip Trocar","Hand Drill","Curved Needle"];
+
+function buildNas1Section(){
+  const wrap=document.createElement("div");
+  wrap.style.cssText="background:#0f172a;border:1px solid #334155;border-radius:10px;padding:12px 14px;margin-bottom:16px;text-align:left;";
+  const lbl=document.createElement("p");
+  lbl.style.cssText="color:#f1f5f9;font-size:13px;font-weight:700;margin:0 0 10px;";
+  lbl.textContent="Select which items were not used:";
+  wrap.appendChild(lbl);
+  const boxes=[];
+  NAS1_INSTRUMENTS.forEach(function(nm){
+    const row=document.createElement("label");
+    row.style.cssText="display:flex;align-items:center;gap:10px;padding:8px 0;color:#cbd5e1;font-size:14px;cursor:pointer;";
+    const cb=document.createElement("input");
+    cb.type="checkbox";
+    cb.style.cssText="width:20px;height:20px;flex-shrink:0;";
+    const span=document.createElement("span");
+    span.textContent=nm;
+    row.appendChild(cb);row.appendChild(span);
+    wrap.appendChild(row);
+    boxes.push({cb:cb,name:nm});
+  });
+  return {wrap:wrap,getSelected:function(){return boxes.filter(function(b){return b.cb.checked;}).map(function(b){return b.name;});}};
+}
+
+function createNas1Unused(names, targetOwnerId, sourceBarcode, actor){
+  if(!names||names.length===0)return;
+  const now=new Date().toISOString();
+  const toName=S.owners.find(o=>o.id===targetOwnerId)?.name||targetOwnerId;
+  const stamp=Date.now();
+  const newItems=names.map(function(nm,i){
+    return {barcode:"NAS1-UNUSED-"+stamp+"-"+i+"-"+Math.random().toString(36).slice(2,6),name:nm,type:"NAS-1 Instrument",expDate:"",ownerId:targetOwnerId,status:"active",addedAt:now,usedBy:"",note:"",nas1Source:sourceBarcode};
+  });
+  setState({items:S.items.concat(newItems.map(function(n){return {barcode:n.barcode,name:n.name,type:n.type,expDate:n.expDate,ownerId:n.ownerId,status:n.status,addedAt:n.addedAt,usedBy:"",note:""};}))});
+  newItems.forEach(function(n){
+    addItem(n)
+      .then(()=>addLog({ts:now,action:"NAS1_UNUSED",barcode:n.barcode,itemName:n.name,from:"NAS-1 ("+sourceBarcode+")",to:toName,user:actor}))
+      .catch(e=>{console.error("NAS-1 unused write failed:",e);showToast("Write failed: "+e.message,"err");});
+  });
+  showToast("🧰 "+names.length+" unused instrument"+(names.length>1?"s":"")+" → "+toName);
+}
+
+async function submitNas1Received(item){
+  const now=new Date().toISOString();
+  const ownerName=S.owners.find(o=>o.id===item.ownerId)?.name||item.ownerId;
+  setState({modal:null,items:S.items.filter(i=>i.barcode!==item.barcode)});
+  showToast("✅ "+item.name+" received");
+  window.fsDelete("items",item.barcode)
+    .then(()=>addLog({ts:now,action:"RECEIVED",barcode:item.barcode,itemName:item.name,from:ownerName,to:"Received by Admin",user:S.user.username}))
+    .catch(e=>{console.error("Receive failed:",e);showToast("Failed: "+e.message,"err");});
 }
 
 async function submitAdminCheckout(item, onBehalfOf){
@@ -1167,6 +1220,22 @@ function renderApp(){
       const card=el("div",{style:{background:"#111827",borderRadius:"10px",padding:"12px 14px",marginBottom:"8px",border:`1px solid ${isExp?"#7f1d1d":soon?"#78350f":"#1e293b"}`}});
       const badge=isExp?`<span class="badge" style="background:#7f1d1d;color:#fca5a5">EXPIRED</span>`:soon?`<span class="badge" style="background:#78350f;color:#fcd34d">${days}d LEFT</span>`:`<span class="badge" style="background:#14532d;color:#86efac">OK</span>`;
       card.innerHTML=`<div style="display:flex;justify-content:space-between;align-items:flex-start"><div><div style="font-weight:700;color:#f1f5f9;font-size:14px">${item.name}</div><div style="color:#64748b;font-size:11px;margin-top:2px;font-family:monospace">${item.barcode} · ${item.type}</div></div>${badge}</div><div style="display:flex;gap:12px;margin-top:6px"><span style="color:#64748b;font-size:11px">Exp: ${item.expDate||"—"}</span>${isAdmin?`<span style="color:#64748b;font-size:11px">Owner: ${owners.find(o=>o.id===item.ownerId)?.name||item.ownerId}</span>`:""}</div>`;
+      const isNas1Instr=item.type==="NAS-1 Instrument";
+      if(isNas1Instr){
+        const note1=document.createElement("div");
+        note1.style.cssText="color:#fbbf24;font-size:11px;margin-top:6px;";
+        note1.textContent="Unused from NAS-1 — awaiting admin receipt";
+        card.appendChild(note1);
+        if(isAdmin){
+          const recvBtn=document.createElement("button");
+          recvBtn.textContent="✅ Mark Received";
+          recvBtn.style.cssText="margin-top:8px;padding:5px 10px;border-radius:7px;border:1px solid #22c55e33;background:#22c55e18;color:#86efac;font-size:11px;font-weight:600;cursor:pointer;font-family:inherit;";
+          recvBtn.onclick=function(e){e.stopPropagation();setState({modal:{type:"nas1_receive",item:item}});};
+          card.appendChild(recvBtn);
+        }
+        content.appendChild(card);
+        return;
+      }
       // History button
       const histBtn=document.createElement("button");
       histBtn.textContent="📋 History";
@@ -1391,8 +1460,8 @@ function renderApp(){
     const displayLog=isAdmin?S.log:S.log.filter(e=>e.user===user.username||e.from===owners.find(o=>o.id===user.ownerId)?.name||e.to===owners.find(o=>o.id===user.ownerId)?.name);
     if(displayLog.length===0)content.appendChild(el("p",{style:{color:"#334155",textAlign:"center",fontSize:"13px",marginTop:"30px"}},"No activity yet"));
     displayLog.forEach((entry,i)=>{
-      const colors={CHECK_IN:"#22c55e",CHECK_OUT:"#f59e0b",TRANSFER:"#6366f1"};
-      const icons={CHECK_IN:"📥",CHECK_OUT:"📤",TRANSFER:"🔄"};
+      const colors={CHECK_IN:"#22c55e",CHECK_OUT:"#f59e0b",TRANSFER:"#6366f1",NAS1_UNUSED:"#fbbf24",RECEIVED:"#22c55e"};
+      const icons={CHECK_IN:"📥",CHECK_OUT:"📤",TRANSFER:"🔄",NAS1_UNUSED:"🧰",RECEIVED:"✅"};
       const card=el("div",{style:{background:"#111827",borderRadius:"10px",padding:"11px 14px",marginBottom:"7px",border:"1px solid #1e293b",display:"flex",gap:"12px"}});
       card.innerHTML=`<span style="font-size:20px">${icons[entry.action]||"📋"}</span><div style="flex:1"><div style="display:flex;justify-content:space-between"><span style="color:${colors[entry.action]||"#94a3b8"};font-weight:700;font-size:12px">${entry.action?.replace("_"," ")}</span><span style="color:#334155;font-size:11px">${entry.ts?formatDate(entry.ts):""}</span></div><div style="color:#f1f5f9;font-size:13px;margin-top:2px">${entry.itemName}</div><div style="display:flex;gap:10px;margin-top:3px"><span style="color:#64748b;font-size:11px;font-family:monospace">${entry.barcode}</span><span style="color:#475569;font-size:11px">by ${entry.user}</span></div>${entry.action==="TRANSFER"?`<div style="color:#818cf8;font-size:11px;margin-top:2px">${entry.from} → ${entry.to}</div>`:""}${entry.action==="CHECK_OUT"?`<div style="color:#fb923c;font-size:11px;margin-top:2px">from ${entry.from} → Used</div>`:""}${entry.action==="CHECK_IN"&&entry.from?.startsWith("ORD-")?`<div style="color:#818cf8;font-size:11px;margin-top:2px">Order: ${entry.from}</div>`:""}</div>`;
       content.appendChild(card);
@@ -1922,6 +1991,12 @@ function renderModal(){
     bcP.textContent=modal.item.barcode;
     inner.appendChild(bodyP);inner.appendChild(nameP);inner.appendChild(bcP);
 
+    let nas1Sec=null;
+    if(modal.item.name==="NAS-1"&&modal.item.type!=="Capital Equipment"){
+      nas1Sec=buildNas1Section();
+      inner.appendChild(nas1Sec.wrap);
+    }
+
     const confirmBtn=document.createElement("button");
     const isCapital=modal.item.type==="Capital Equipment";
     confirmBtn.textContent=isCapital?"✅ Confirm":"✅ Confirm — Move to Used";
@@ -1930,7 +2005,9 @@ function renderModal(){
       if(isCapital){
         setState({modal:{type:"facility_checkout",item:modal.item}});
       } else {
+        const unusedSel=nas1Sec?nas1Sec.getSelected():[];
         setState({modal:null});submitCheckout(modal.item);
+        if(unusedSel.length>0)createNas1Unused(unusedSel,S.user.role==="admin"?modal.item.ownerId:S.user.ownerId,modal.item.barcode,S.user.username);
       }
     };
     inner.appendChild(confirmBtn);
@@ -1940,6 +2017,35 @@ function renderModal(){
     cancelBtn.style.cssText="width:100%;padding:13px;border-radius:10px;border:1px solid #334155;background:#1e293b;color:#94a3b8;font-weight:600;font-size:14px;cursor:pointer;display:block;font-family:inherit;-webkit-appearance:none;";
     cancelBtn.onclick=function(){setState({modal:null});};
     inner.appendChild(cancelBtn);
+  }
+
+  if(modal.type==="nas1_receive"){
+    const hdr=document.createElement("div");
+    hdr.style.cssText="display:flex;justify-content:space-between;align-items:center;margin-bottom:20px;";
+    const title=document.createElement("h2");
+    title.style.cssText="color:#f1f5f9;font-size:18px;font-weight:700;margin:0;";
+    title.textContent="Mark Received";
+    const xBtn=document.createElement("button");
+    xBtn.style.cssText="background:none;border:none;color:#475569;font-size:24px;cursor:pointer;padding:4px 8px;";
+    xBtn.textContent="✕";xBtn.onclick=function(){setState({modal:null});};
+    hdr.appendChild(title);hdr.appendChild(xBtn);inner.appendChild(hdr);
+    const p1=document.createElement("p");
+    p1.style.cssText="color:#94a3b8;font-size:14px;margin-bottom:8px;";
+    p1.textContent="Mark this instrument as received? It will be removed from the system.";
+    const p2=document.createElement("p");
+    p2.style.cssText="color:#f1f5f9;font-weight:700;font-size:16px;margin-bottom:24px;";
+    p2.textContent=modal.item.name;
+    inner.appendChild(p1);inner.appendChild(p2);
+    const okBtn=document.createElement("button");
+    okBtn.textContent="✅ Confirm — Received";
+    okBtn.style.cssText="width:100%;padding:16px;border-radius:10px;border:none;background:#22c55e;color:#fff;font-weight:700;font-size:16px;cursor:pointer;display:block;font-family:inherit;margin-bottom:10px;-webkit-appearance:none;";
+    okBtn.onclick=function(){submitNas1Received(modal.item);};
+    inner.appendChild(okBtn);
+    const cBtn=document.createElement("button");
+    cBtn.textContent="Cancel";
+    cBtn.style.cssText="width:100%;padding:13px;border-radius:10px;border:1px solid #334155;background:#1e293b;color:#94a3b8;font-weight:600;font-size:14px;cursor:pointer;display:block;font-family:inherit;-webkit-appearance:none;";
+    cBtn.onclick=function(){setState({modal:null});};
+    inner.appendChild(cBtn);
   }
 
   if(modal.type==="receive_order"){
@@ -2260,6 +2366,11 @@ function renderModal(){
     const subtitle=document.createElement("p");
     subtitle.style.cssText="color:#94a3b8;font-size:14px;margin-bottom:16px;";
     subtitle.textContent="Check out on behalf of which user?";
+    let nas1SecA=null;
+    if(item.name==="NAS-1"){
+      nas1SecA=buildNas1Section();
+      inner2.appendChild(nas1SecA.wrap);
+    }
     inner2.appendChild(subtitle);
 
     nonAdminUsers.forEach(function(u){
@@ -2268,8 +2379,10 @@ function renderModal(){
       btn.style.cssText="width:100%;padding:14px 16px;border-radius:10px;border:1px solid #334155;background:#1e293b;color:#f1f5f9;font-weight:600;font-size:14px;cursor:pointer;font-family:inherit;margin-bottom:8px;text-align:left;display:flex;align-items:center;gap:10px;";
       btn.innerHTML="<span style='font-size:18px'>👤</span><div><div>"+(userOwner?userOwner.name:u.username)+"</div><div style='color:#64748b;font-size:11px'>"+u.username+"</div></div>";
       btn.onclick=function(){
+        const unusedSelA=nas1SecA?nas1SecA.getSelected():[];
         setState({modal:null});
         submitAdminCheckout(item, u.username);
+        if(unusedSelA.length>0&&u.ownerId)createNas1Unused(unusedSelA,u.ownerId,item.barcode,S.user.username+" (on behalf of "+u.username+")");
       };
       inner2.appendChild(btn);
     });
