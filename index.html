@@ -1,4 +1,4 @@
-<!DOCTYPE html><!-- InvTrack v202612012020 -->
+<!DOCTYPE html><!-- InvTrack v202612012040 -->
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
@@ -305,7 +305,7 @@ async function loadData(){
 
     setState({
       owners:owners.map(o=>({id:o._id||o.id,name:o.name,type:o.type})),
-      items:items.map(i=>({barcode:i._id||i.barcode,name:i.name,type:i.type,expDate:i.expDate,ownerId:i.ownerId,status:i.status||"active",addedAt:i.addedAt,usedBy:i.usedBy||"",note:i.note||""})),
+      items:items.map(i=>({barcode:i._id||i.barcode,name:i.name,type:i.type,expDate:i.expDate,ownerId:i.ownerId,status:i.status||"active",addedAt:i.addedAt,usedBy:i.usedBy||"",note:i.note||"",nas1Source:i.nas1Source||""})),
       log:log.map(l=>({ts:l.ts,action:l.action,barcode:l.barcode,itemName:l.itemName,from:l.from,to:l.to,user:l.user})).sort((a,b)=>new Date(b.ts)-new Date(a.ts)),
       users:users.map(u=>({username:u._id||u.username,role:u.role,ownerId:u.ownerId||"",viewableOwners:u.viewableOwners||[]})),
       orders:orders.map(o=>({id:o._id||o.id,name:o.name,count:o.count,createdBy:o.createdBy,createdAt:o.createdAt,status:o.status,items:o.items||""})),
@@ -420,7 +420,7 @@ function createNas1Unused(names, targetOwnerId, sourceBarcode, actor){
   const newItems=names.map(function(nm,i){
     return {barcode:"NAS1-UNUSED-"+stamp+"-"+i+"-"+Math.random().toString(36).slice(2,6),name:nm,type:"NAS-1 Instrument",expDate:"",ownerId:targetOwnerId,status:"active",addedAt:now,usedBy:"",note:"",nas1Source:sourceBarcode};
   });
-  setState({items:S.items.concat(newItems.map(function(n){return {barcode:n.barcode,name:n.name,type:n.type,expDate:n.expDate,ownerId:n.ownerId,status:n.status,addedAt:n.addedAt,usedBy:"",note:""};}))});
+  setState({items:S.items.concat(newItems.map(function(n){return {barcode:n.barcode,name:n.name,type:n.type,expDate:n.expDate,ownerId:n.ownerId,status:n.status,addedAt:n.addedAt,usedBy:"",note:"",nas1Source:sourceBarcode};}))});
   newItems.forEach(function(n){
     addItem(n)
       .then(()=>addLog({ts:now,action:"NAS1_UNUSED",barcode:n.barcode,itemName:n.name,from:"NAS-1 ("+sourceBarcode+")",to:toName,user:actor}))
@@ -1120,7 +1120,8 @@ function renderApp(){
           counts[item.name]=(counts[item.name]||0)+1;
         }
       });
-      const hasKnown=Object.keys(counts).length>0;
+      const unusedCount=displayItems.filter(function(i){return i.type==="NAS-1 Instrument";}).length;
+      const hasKnown=Object.keys(counts).length>0||unusedCount>0;
       if(hasKnown){
         const summaryCard=document.createElement("div");
         summaryCard.style.cssText="background:#111827;border-radius:12px;border:1px solid #1e293b;padding:14px 16px;margin-bottom:16px;";
@@ -1144,6 +1145,12 @@ function renderApp(){
             grid.appendChild(chip);
           }
         });
+        if(unusedCount>0){
+          const uChip=document.createElement("div");
+          uChip.style.cssText="background:#0f172a;border:1px solid #334155;border-radius:8px;padding:8px 10px;text-align:center;";
+          uChip.innerHTML="<div style='color:#fbbf24;font-weight:700;font-size:18px'>"+unusedCount+"</div><div style='color:#64748b;font-size:11px;margin-top:2px'>Unused</div>";
+          grid.appendChild(uChip);
+        }
         summaryCard.appendChild(grid);
         content.appendChild(summaryCard);
       }
@@ -1224,7 +1231,7 @@ function renderApp(){
       if(isNas1Instr){
         const note1=document.createElement("div");
         note1.style.cssText="color:#fbbf24;font-size:11px;margin-top:6px;";
-        note1.textContent="Unused from NAS-1 — awaiting admin receipt";
+        note1.textContent="From: NAS-1"+(item.nas1Source?" · "+item.nas1Source:"")+" — awaiting admin receipt";
         card.appendChild(note1);
         if(isAdmin){
           const recvBtn=document.createElement("button");
